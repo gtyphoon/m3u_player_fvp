@@ -7,6 +7,12 @@ import 'package:file_picker/file_picker.dart';
 /// 不使用 Android 的 MethodChannel 实现。
 bool get kIsDesktop => Platform.isWindows || Platform.isLinux;
 
+/// iOS / iPadOS：沙盒内的 Documents 目录既可作为配置、截图、录制的落盘位置，
+/// 又通过 Info.plist 的 UIFileSharingEnabled 在"文件"App 里直接可见。
+/// 所以截屏/录制按"桌面逻辑"直接写最终位置，不走 Android 那套
+/// "先写应用私有目录、再发布到公共下载目录"的流程。
+bool get kIsIOS => Platform.isIOS;
+
 /// 原生 IO 通道：替代 file_picker / path_provider / shared_preferences 三个插件。
 ///
 /// 这三个插件都会传递依赖 flutter_plugin_android_lifecycle（minSdk 24），

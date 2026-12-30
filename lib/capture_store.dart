@@ -10,6 +10,11 @@ import 'native_io.dart';
 ///   <程序目录>/screenshots/频道名_20261124_173005.png
 ///   <程序目录>/recordings/频道名_20261124_173005.ts
 ///
+/// iOS / iPadOS：写在应用沙盒的 Documents 目录下（Info.plist 开了
+/// UIFileSharingEnabled，用户在"文件"App 里能直接看到、拷出）：
+///   <Documents>/screenshots/...
+///   <Documents>/recordings/...
+///
 /// Android：写到公共"下载"目录下的本软件目录（不占应用私有空间、用户可直接
 /// 在文件管理器里取）：
 ///   Download/M3U播放器/screenshots/...
@@ -62,8 +67,10 @@ class CaptureStore {
       _desktopDir(CaptureKind.recording, customDir);
 
   static Future<Directory> _desktopDir(CaptureKind kind, String? customDir) async {
-    final base = (customDir != null && customDir.trim().isNotEmpty)
-        ? customDir.trim()
+    // iOS 没有"选目录"能力（沙盒），自定义目录只在桌面端生效
+    final custom = kIsDesktop ? customDir : null;
+    final base = (custom != null && custom.trim().isNotEmpty)
+        ? custom.trim()
         : await NativeIO.getAppDir();
     final d = Directory('$base${Platform.pathSeparator}${folderOf(kind)}');
     await d.create(recursive: true);
@@ -77,7 +84,7 @@ class CaptureStore {
     String? customDir,
   }) async {
     final name = fileName(channelName, CaptureKind.screenshot);
-    if (kIsDesktop) {
+    if (kIsDesktop || kIsIOS) {
       final dir = await screenshotDir(customDir: customDir);
       final f = File('${dir.path}${Platform.pathSeparator}$name');
       await f.writeAsBytes(png, flush: true);
@@ -104,7 +111,7 @@ class CaptureStore {
   static String recordingExt(String format) =>
       format == 'mp4' ? 'mp4' : (format == 'mkv' ? 'mkv' : 'ts');
 
-  /// 录制分段相对路径（桌面写程序目录/recordings；Android 先写应用私有目录，
+  /// 录制分段路径（桌面/iOS 直接写最终目录；Android 先写应用私有目录，
   /// 停止后再复制到公共"下载/M3U播放器/recordings"）
   static Future<String> recordingPath(
     String channelName,
@@ -114,7 +121,7 @@ class CaptureStore {
   }) async {
     final name = fileName(channelName, CaptureKind.recording,
         part: part, ext: recordingExt(format));
-    if (!kIsDesktop) {
+    if (!kIsDesktop && !kIsIOS) {
       final base = await NativeIO.getAppDir();
       final d = Directory('$base${Platform.pathSeparator}recordings');
       await d.create(recursive: true);
@@ -125,13 +132,13 @@ class CaptureStore {
   }
 
   /// Android：把录好的私有文件发布到公共下载目录，成功后删除私有文件。
-  /// 桌面直接返回原路径（文件本来就在最终位置）。
+  /// 桌面 / iOS 直接返回原路径（文件本来就在最终位置）。
   static Future<String> publishRecording(
     String filePath,
     String displayName,
     String format,
   ) async {
-    if (kIsDesktop) return filePath;
+    if (kIsDesktop || kIsIOS) return filePath;
     final mime = format == 'mp4'
         ? 'video/mp4'
         : (format == 'mkv' ? 'video/x-matroska' : 'video/mp2t');

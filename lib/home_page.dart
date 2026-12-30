@@ -3929,7 +3929,9 @@ class _AdvancedSheetState extends State<_AdvancedSheet> {
                     SelectableText(
                       kIsDesktop
                           ? '$baseText${Platform.pathSeparator}screenshots'
-                          : '${L10n.t('下载')}/M3U播放器/screenshots',
+                          : kIsIOS
+                              ? 'Documents/screenshots'
+                              : '${L10n.t('下载')}/M3U播放器/screenshots',
                       style: const TextStyle(fontSize: 12, color: Colors.white),
                     ),
                     if (kIsDesktop) ...[
@@ -3948,7 +3950,10 @@ class _AdvancedSheetState extends State<_AdvancedSheet> {
                         ],
                       ),
                       _hint(L10n.t('默认保存在软件所在目录，留空即使用默认')),
-                    ] else
+                    ] else if (kIsIOS)
+                      _hint(L10n.t(
+                          'iOS 版保存在应用沙盒 Documents 下，可在"文件"App 的"我的 iPhone / M3U播放器"里查看、拷贝或分享'))
+                    else
                       _hint(L10n.t('Android 上直接保存到"下载/M3U播放器"，可在文件管理器查看')),
 
                     const SizedBox(height: 16),
@@ -3959,7 +3964,9 @@ class _AdvancedSheetState extends State<_AdvancedSheet> {
                     SelectableText(
                       kIsDesktop
                           ? '$baseText${Platform.pathSeparator}recordings'
-                          : '${L10n.t('下载')}/M3U播放器/recordings',
+                          : kIsIOS
+                              ? 'Documents/recordings'
+                              : '${L10n.t('下载')}/M3U播放器/recordings',
                       style: const TextStyle(fontSize: 12, color: Colors.white),
                     ),
                     if (kIsDesktop) ...[
