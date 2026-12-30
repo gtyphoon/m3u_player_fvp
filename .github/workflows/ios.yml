@@ -1,0 +1,86 @@
+name: iOS Build (unsigned IPA)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'lib/**'
+      - 'ios/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    name: Build unsigned IPA (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Show toolchain
+        run: |
+          flutter --version
+          xcodebuild -version
+          pod --version
+
+      # fvp 只有 podspec（依赖 mdk pod），走 CocoaPods 更稳
+      - name: Prefer CocoaPods over SwiftPM
+        run: flutter config --no-enable-swift-package-manager || true
+
+      - name: flutter pub get
+        run: flutter pub get
+
+      - name: Build iOS (no codesign)
+        run: flutter build ios --release --no-codesign
+
+      - name: Package into unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="build/ios/iphoneos/Runner.app"
+          if [ ! -d "$APP" ]; then
+            echo "::error::Runner.app not found, build did not produce an app bundle"
+            exit 1
+          fi
+          rm -rf build/ios/ipa_stage
+          mkdir -p build/ios/ipa_stage/Payload
+          cp -R "$APP" build/ios/ipa_stage/Payload/
+          ( cd build/ios/ipa_stage && zip -qry ../m3u_player_ios_unsigned.ipa Payload )
+          echo "=== IPA ==="
+          ls -lh build/ios/m3u_player_ios_unsigned.ipa
+          echo "=== app bundle ==="
+          du -sh "$APP"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: m3u_player_ios_unsigned_ipa
+          path: |
+            build/ios/m3u_player_ios_unsigned.ipa
+            build/ios/iphoneos/Runner.app.dSYM
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Summary
+        run: |
+          {
+            echo "### iOS 构建结果"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 产物 | \`build/ios/m3u_player_ios_unsigned.ipa\` |"
+            echo "| 大小 | $(du -h build/ios/m3u_player_ios_unsigned.ipa | cut -f1) |"
+            echo "| 签名 | 未签名（仅验证可编译，装不上真机） |"
+          } >> "$GITHUB_STEP_SUMMARY"
