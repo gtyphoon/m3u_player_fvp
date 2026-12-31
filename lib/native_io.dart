@@ -53,8 +53,26 @@ class NativeIO {
     return await _ch.invokeMethod<String>('pickM3U');
   }
 
-  static Future<String?> prefsGetString(String key) async {
+  /// 读取指定路径的文本（M3U）。
+  ///
+  /// iOS：走原生通道，UTF-8 解不出来时回退 GB18030（国内不少 M3U 是 GBK）；
+  /// 桌面：直接读文件。
+  static Future<String?> readTextFile(String path) async {
     if (kIsDesktop) {
+      try {
+        return await File(path).readAsString();
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      return await _ch.invokeMethod<String>('readTextFile', {'path': path});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String?> prefsGetString(String key) async {    if (kIsDesktop) {
       // 等待未完成的写入，避免读到旧内容
       await _winWriteLock;
       final dir = await getAppDir();

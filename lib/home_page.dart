@@ -21,7 +21,7 @@ const List<int> kLayouts = [1, 2, 4, 5, 6, 7, 8, 16];
 // ---------- 应用信息（关于弹窗展示，需与 pubspec.yaml 保持一致） ----------
 const String kAppName = 'M3U播放器';
 const String kAppVersion = '4.0.6';
-const String kAppBuild = '18';
+const String kAppBuild = '19';
 const String kAppAuthor = 'gtyphoon';
 const String kAppLicense = 'MIT License';
 
@@ -48,7 +48,8 @@ class MonitorHomePage extends StatefulWidget {
   State<MonitorHomePage> createState() => _MonitorHomePageState();
 }
 
-class _MonitorHomePageState extends State<MonitorHomePage> {
+class _MonitorHomePageState extends State<MonitorHomePage>
+    with WidgetsBindingObserver {
   // ---------- 列表与筛选状态 ----------
   List<Channel> _allChannels = [];
   List<String> _groups = ['全部'];
@@ -129,6 +130,8 @@ class _MonitorHomePageState extends State<MonitorHomePage> {
       _hkBound = true;
       HardwareKeyboard.instance.addHandler(_hardKey);
     }
+    // iOS：从后台回到前台时，检查有没有通过"用 M3U播放器 打开"送进来的文件
+    if (kIsIOS) WidgetsBinding.instance.addObserver(this);
     _detectTv();
     _loadPrefs();
     _poke();
@@ -146,6 +149,7 @@ class _MonitorHomePageState extends State<MonitorHomePage> {
 
   @override
   void dispose() {
+    if (kIsIOS) WidgetsBinding.instance.removeObserver(this);
     if (_hkBound) {
       _hkBound = false;
       HardwareKeyboard.instance.removeHandler(_hardKey);
@@ -160,6 +164,13 @@ class _MonitorHomePageState extends State<MonitorHomePage> {
       c.dispose();
     }
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && kIsIOS) {
+      _checkIosInbox();
+    }
   }
 
   // ---------- 状态更新统一入口：先同步播放器池再 setState ----------
@@ -185,6 +196,8 @@ class _MonitorHomePageState extends State<MonitorHomePage> {
       _applyM3U(content, L10n.t('上次选择'));
     } else if (mounted) {
       setState(() => _checking = false);
+      // iOS：可能是"用 M3U播放器 打开"冷启动进来的，Inbox 里有文件就直接导入
+      if (kIsIOS) await _checkIosInbox();
     }
     await _restorePrefs(); // 必须在列表应用之后（分组要校验存在性）
     await _maybeShowGuide();
@@ -352,6 +365,12 @@ class _MonitorHomePageState extends State<MonitorHomePage> {
 
   Future<void> _importM3U() async {
     if (_importingM3U) return;
+    // iOS：系统选择器容易落到空的"最近使用"，
+    // 改为先列出应用目录里的 M3U（含 Inbox），再提供系统选择器入口
+    if (kIsIOS) {
+      await _importM3UIOS();
+      return;
+    }
     _importingM3U = true;
     try {
     // 手机/平板：用系统文件选择器（选完自动关闭，无权限问题）
@@ -364,28 +383,7 @@ class _MonitorHomePageState extends State<MonitorHomePage> {
         _showTip(L10n.t('无法打开文件选择器: $e', 'Cannot open file picker: {e}', {'e': e}));
         return;
       }
-      try {
-        if (content.trim().isEmpty) {
-          _showTip(L10n.t('文件内容为空'));
-          return;
-        }
-        final channels = parseM3U(content);
-        if (channels.isEmpty) {
-          _showTip(L10n.t('未识别到有效频道，请检查 M3U 格式'));
-          return;
-        }
-        // 持久化到应用文档目录，下次启动自动加载
-        try {
-          final dir = await NativeIO.getAppDir();
-          final f = File('$dir/my_channels.m3u');
-          await f.writeAsString(content, flush: true);
-        } catch (e) {
-          _showTip(L10n.t('列表已加载，但保存失败: $e', 'List loaded, but save failed: {e}', {'e': e}));
-        }
-        _applyM3U(content, 'M3U');
-      } catch (e) {
-        _showTip(L10n.t('读取文件失败: $e', 'Failed to read file: {e}', {'e': e}));
-      }
+      await _applyPickedContent(content);
       return;
     }
 
@@ -433,6 +431,230 @@ class _MonitorHomePageState extends State<MonitorHomePage> {
     } finally {
       _importingM3U = false;
     }
+  }
+
+  /// 校验 + 持久化 + 应用一段 M3U 文本（手机系统选择器 / iOS 列表共用）
+  Future<void> _applyPickedContent(String content) async {
+    if (content.trim().isEmpty) {
+      _showTip(L10n.t('文件内容为空'));
+      return;
+    }
+    if (parseM3U(content).isEmpty) {
+      _showTip(L10n.t('未识别到有效频道，请检查 M3U 格式'));
+      return;
+    }
+    try {
+      final dir = await NativeIO.getAppDir();
+      await File('$dir${Platform.pathSeparator}my_channels.m3u')
+          .writeAsString(content, flush: true);
+      await NativeIO.prefsSetBool('m3u_saved', true);
+    } catch (e) {
+      _showTip(L10n.t('列表已加载，但保存失败: $e', 'List loaded, but save failed: {e}', {'e': e}));
+    }
+    _applyM3U(content, 'M3U');
+  }
+
+  // ---------- iOS 导入：应用目录列表 + Inbox（"用 M3U播放器 打开"） ----------
+
+  static const List<String> _m3uExts = ['.m3u', '.m3u8', '.txt'];
+
+  /// 应用目录（含 Inbox）里可导入的 M3U 文件，新的在前
+  Future<List<File>> _localM3UFiles() async {
+    final root = await NativeIO.getAppDir();
+    final dirs = <Directory>[
+      Directory('$root${Platform.pathSeparator}Inbox'),
+      Directory(root),
+    ];
+    final out = <File>[];
+    for (final d in dirs) {
+      try {
+        if (!await d.exists()) continue;
+        await for (final e in d.list(followLinks: false)) {
+          if (e is! File) continue;
+          if (_m3uExts.any(e.path.toLowerCase().endsWith)) out.add(e);
+        }
+      } catch (_) {}
+    }
+    out.sort((a, b) {
+      try {
+        return b.lastModifiedSync().compareTo(a.lastModifiedSync());
+      } catch (_) {
+        return 0;
+      }
+    });
+    return out;
+  }
+
+  /// 读取本地 M3U 文本：iOS 走原生通道（UTF-8 失败回退 GB18030），失败再兜底读文件
+  Future<String?> _readLocalM3U(File f) async {
+    final text = await NativeIO.readTextFile(f.path);
+    if (text != null) return text;
+    try {
+      return await f.readAsString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 应用目录列表里点某个文件后的处理
+  Future<void> _applyLocalM3U(File f) async {
+    final content = await _readLocalM3U(f);
+    if (content == null) {
+      _showTip(L10n.t('读取文件失败，可能不是文本格式的 M3U'));
+      return;
+    }
+    await _applyPickedContent(content);
+  }
+
+  /// iOS 选择面板：先列应用目录里的文件，再给"从文件App选择"入口
+  Future<void> _importM3UIOS() async {
+    if (_importingM3U) return;
+    _importingM3U = true;
+    try {
+      List<File> files = const <File>[];
+      try {
+        files = await _localM3UFiles();
+      } catch (_) {}
+      if (!mounted) return;
+      final choice = await showModalBottomSheet<Object>(
+        context: context,
+        backgroundColor: Colors.blueGrey.shade900,
+        isScrollControlled: true,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+                child: Text(L10n.t('选择 M3U 文件'),
+                    style: const TextStyle(color: Colors.white, fontSize: 16)),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+                child: Text(
+                  L10n.t(
+                      '把 M3U 文件拷到"文件"App → 我的 iPhone → M3U播放器，'
+                      '或在微信/QQ 里选择"用其他应用打开 → M3U播放器"，'
+                      '文件会自动出现在下面列表里'),
+                  style: const TextStyle(color: Colors.white54, fontSize: 12),
+                ),
+              ),
+              if (files.isNotEmpty)
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: files.length,
+                    itemBuilder: (_, i) {
+                      final f = files[i];
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.description,
+                            color: Colors.lightBlueAccent, size: 20),
+                        title: Text(
+                          f.uri.pathSegments.isEmpty
+                              ? f.path
+                              : f.uri.pathSegments.last,
+                          style:
+                              const TextStyle(color: Colors.white, fontSize: 14),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(_fileInfo(f),
+                            style: const TextStyle(
+                                color: Colors.white38, fontSize: 11)),
+                        onTap: () => Navigator.pop(ctx, f),
+                      );
+                    },
+                  ),
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 2, 18, 12),
+                  child: Text(L10n.t('应用目录里还没有 M3U 文件'),
+                      style:
+                          const TextStyle(color: Colors.white38, fontSize: 12)),
+                ),
+              const Divider(color: Colors.white24, height: 1),
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.folder_open,
+                    color: Colors.lightBlueAccent, size: 20),
+                title: Text(L10n.t('从"文件"App 中选择…'),
+                    style: const TextStyle(color: Colors.white, fontSize: 14)),
+                onTap: () => Navigator.pop(ctx, 'picker'),
+              ),
+              ListTile(
+                dense: true,
+                leading:
+                    const Icon(Icons.close, color: Colors.white54, size: 20),
+                title: Text(L10n.t('取消'),
+                    style: const TextStyle(color: Colors.white54, fontSize: 14)),
+                onTap: () => Navigator.pop(ctx, 'cancel'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (!mounted) return;
+      if (choice is File) {
+        await _applyLocalM3U(choice);
+      } else if (choice == 'picker') {
+        String? content;
+        try {
+          content = await NativeIO.pickM3U();
+        } catch (e) {
+          _showTip(L10n.t('无法打开文件选择器: $e', 'Cannot open file picker: {e}', {'e': e}));
+          return;
+        }
+        if (content == null) return; // 用户取消
+        await _applyPickedContent(content);
+      }
+    } finally {
+      _importingM3U = false;
+    }
+  }
+
+  /// 列表里显示的大小/修改时间
+  String _fileInfo(File f) {
+    try {
+      final st = f.statSync();
+      final kb = (st.size / 1024).toStringAsFixed(st.size < 10240 ? 1 : 0);
+      final m = st.modified;
+      String two(int v) => v.toString().padLeft(2, '0');
+      return '$kb KB · ${m.year}-${two(m.month)}-${two(m.day)} '
+          '${two(m.hour)}:${two(m.minute)}';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// "用 M3U播放器 打开"送进来的文件会落在 Documents/Inbox，这里自动导入
+  Future<void> _checkIosInbox() async {
+    if (!kIsIOS || _importingM3U) return;
+    try {
+      final root = await NativeIO.getAppDir();
+      final inbox = Directory('$root${Platform.pathSeparator}Inbox');
+      if (!await inbox.exists()) return;
+      final files = <File>[];
+      await for (final e in inbox.list(followLinks: false)) {
+        if (e is File && _m3uExts.any(e.path.toLowerCase().endsWith)) {
+          files.add(e);
+        }
+      }
+      if (files.isEmpty) return;
+      files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+      final f = files.first;
+      _importingM3U = true;
+      try {
+        await _applyLocalM3U(f);
+      } finally {
+        _importingM3U = false;
+      }
+      try {
+        await f.delete(); // 已写入 my_channels.m3u，清掉 Inbox 副本避免重复导入
+      } catch (_) {}
+    } catch (_) {}
   }
 
   /// 扫描 /sdcard 常见位置的 M3U 文件（最多 2 层目录）

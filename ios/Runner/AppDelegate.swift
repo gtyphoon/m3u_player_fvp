@@ -16,6 +16,19 @@ import UniformTypeIdentifiers
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  /// "用 M3U播放器 打开"传入的文件：拷进 Documents/Inbox，
+  /// Dart 侧启动/回到前台时扫描并自动导入（见 HomePage._checkIosInbox）。
+  override func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+  ) -> Bool {
+    if url.isFileURL {
+      NativeChannels.stashIncoming(url: url)
+    }
+    return super.application(app, open: url, options: options)
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
@@ -154,6 +167,20 @@ final class NativeChannels: NSObject, UIDocumentPickerDelegate {
         result(ok)
       }
 
+    case "readTextFile":
+      // 供 Dart 读应用目录里已存在的 M3U（UTF-8 失败回退 GB18030）
+      let path = args["path"] as? String ?? ""
+      guard !path.isEmpty else {
+        result(FlutterError(code: "BAD_ARGS", message: "path is empty", details: nil))
+        return
+      }
+      do {
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        result(NativeChannels.decodeText(data))
+      } catch {
+        result(FlutterError(code: "READ_FAILED", message: error.localizedDescription, details: nil))
+      }
+
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -167,6 +194,26 @@ final class NativeChannels: NSObject, UIDocumentPickerDelegate {
       return url.path
     }
     return NSTemporaryDirectory()
+  }
+
+  /// 把"用 M3U播放器 打开"进来的文件放进 Documents/Inbox。
+  /// iOS 在没有开启 open-in-place 时也会把文件拷到 Inbox，这里做兜底去重。
+  static func stashIncoming(url: URL) {
+    let fm = FileManager.default
+    let inbox = URL(fileURLWithPath: documentsPath(), isDirectory: true)
+      .appendingPathComponent("Inbox", isDirectory: true)
+    try? fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+    let dest = inbox.appendingPathComponent(url.lastPathComponent)
+    if dest.path == url.path { return } // 系统已直接放进 Inbox
+
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer {
+      if scoped { url.stopAccessingSecurityScopedResource() }
+    }
+    if fm.fileExists(atPath: dest.path) {
+      try? fm.removeItem(at: dest)
+    }
+    try? fm.copyItem(at: url, to: dest)
   }
 
   /// 选 M3U：系统文件选择器（iCloud 云盘 / 我的 iPhone / 第三方文件 App 都能进）
@@ -188,7 +235,13 @@ final class NativeChannels: NSObject, UIDocumentPickerDelegate {
       return
     }
 
-    let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+    // 直接定位到本应用的 Documents 目录：系统选择器默认打开"最近使用"，
+    // 在全新安装（尤其侧载）时这里是空的，用户会看到一片空白。
+    let picker = UIDocumentPickerViewController(
+      forOpeningContentTypes: types, asCopy: true)
+    picker.directoryURL = URL(
+      fileURLWithPath: NativeChannels.documentsPath(), isDirectory: true)
+    picker.shouldShowFileExtensions = true
     picker.delegate = self
     picker.allowsMultipleSelection = false
     pendingPick = result
