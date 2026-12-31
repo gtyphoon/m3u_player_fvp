@@ -21,7 +21,7 @@ const List<int> kLayouts = [1, 2, 4, 5, 6, 7, 8, 16];
 // ---------- 应用信息（关于弹窗展示，需与 pubspec.yaml 保持一致） ----------
 const String kAppName = 'M3U播放器';
 const String kAppVersion = '4.0.6';
-const String kAppBuild = '19';
+const String kAppBuild = '20';
 const String kAppAuthor = 'gtyphoon';
 const String kAppLicense = 'MIT License';
 
@@ -586,6 +586,14 @@ class _MonitorHomePageState extends State<MonitorHomePage>
               ),
               ListTile(
                 dense: true,
+                leading: const Icon(Icons.link,
+                    color: Colors.lightBlueAccent, size: 20),
+                title: Text(L10n.t('从链接导入（m3u/m3u8 地址）'),
+                    style: const TextStyle(color: Colors.white, fontSize: 14)),
+                onTap: () => Navigator.pop(ctx, 'url'),
+              ),
+              ListTile(
+                dense: true,
                 leading:
                     const Icon(Icons.close, color: Colors.white54, size: 20),
                 title: Text(L10n.t('取消'),
@@ -609,9 +617,91 @@ class _MonitorHomePageState extends State<MonitorHomePage>
         }
         if (content == null) return; // 用户取消
         await _applyPickedContent(content);
+      } else if (choice == 'url') {
+        await _importM3UFromUrl();
       }
     } finally {
       _importingM3U = false;
+    }
+  }
+
+  /// iOS 兜底入口：直接输入 m3u/m3u8 地址，下载文本后作为播放列表导入。
+  /// 完全不依赖系统"文件"App / 打开方式，侧载环境也能用。
+  Future<void> _importM3UFromUrl() async {
+    final ctrl = TextEditingController();
+    final url = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Colors.blueGrey.shade900,
+        title: Text(L10n.t('从链接导入 M3U'),
+            style: const TextStyle(color: Colors.white, fontSize: 16)),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.url,
+          style: const TextStyle(color: Colors.white, fontSize: 13),
+          decoration: InputDecoration(
+            hintText: 'http://192.168.1.10/list.m3u',
+            hintStyle: const TextStyle(color: Colors.white38),
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(L10n.t('取消')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: Text(L10n.t('导入')),
+          ),
+        ],
+      ),
+    );
+    if (url == null || url.isEmpty) return;
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      _showTip(L10n.t('请填写 http:// 或 https:// 开头的地址'));
+      return;
+    }
+    HttpClient? client;
+    try {
+      client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+      final resp = await (await client.getUrl(Uri.parse(url))).close();
+      if (resp.statusCode != 200) {
+        _showTip(L10n.t('下载失败：HTTP ${resp.statusCode}',
+            'Download failed: HTTP {code}', {'code': resp.statusCode}));
+        return;
+      }
+      final bytes = <int>[];
+      await for (final chunk in resp) {
+        bytes.addAll(chunk);
+        if (bytes.length > 8 * 1024 * 1024) break; // 列表一般几十 KB，防异常大文件
+      }
+      String? text;
+      try {
+        text = utf8.decode(bytes);
+      } catch (_) {
+        text = null; // GBK 等编码：落到下面走原生解码
+      }
+      if (text == null) {
+        // 借原生通道按 GB18030 解码（iOS 实现在 AppDelegate.readTextFile）
+        final tmp = File(
+            '${Directory.systemTemp.path}${Platform.pathSeparator}m3u_import.tmp');
+        await tmp.writeAsBytes(bytes, flush: true);
+        text = await NativeIO.readTextFile(tmp.path);
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
+      if (text == null) {
+        _showTip(L10n.t('无法识别文件编码'));
+        return;
+      }
+      await _applyPickedContent(text);
+    } catch (e) {
+      _showTip(L10n.t('下载失败：$e', 'Download failed: {e}', {'e': e}));
+    } finally {
+      client?.close(force: true);
     }
   }
 

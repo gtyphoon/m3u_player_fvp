@@ -20,6 +20,10 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.yeyjk.m3u-playlist</string>
+				<!-- 兜底：有些渠道（微信/QQ/部分网盘）给出的 m3u 是动态类型，
+				     只声明自定义类型时"打开方式"列表会是空的，这里加上通用类型 -->
+				<string>public.text</string>
+				<string>public.data</string>
 			</array>
 		</dict>
 	</array>
